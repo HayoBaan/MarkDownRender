@@ -28,6 +28,14 @@
 #       tables, and no Word compatibility mode;
 #     - none of those from an own reference document;
 #     - a line under an ODT table's header row;
+#   - code: a background and a border for code blocks, and a background for inline code:
+#     - in HTML, and in a PDF with Typst;
+#     - in a PDF with LaTeX, code blocks only, also with only a plain block;
+#     - in DOCX and ODT, but not with an own reference document;
+#   - --style pandoc, which leaves the mdrender style out and keeps the fixes, and an unknown style;
+#   - highlighting with kate in the mdrender style, overridden with --syntax-highlighting after --,
+#     and DOCX token styles without kate's white background;
+#   - the highlighting colors of a dark style on a dark HTML page, also with the system theme;
 #   - language: from a lang directive, YAML metadata, --lang, and --gb;
 #   - links: --link-ext rewrites relative .md links;
 #   - input and output: stdin to stdout, and a file next to the input.
@@ -335,6 +343,146 @@ sys.exit(0 if ok else 1)'
   [[ "${output}" == *'lang="fr"'* ]]
   render $'<!-- lang: nl -->\n\n# Title\n' --gb
   [[ "${output}" == *'lang="en-GB"'* ]]
+}
+
+@test "HTML code blocks get a background and a border, and inline code a background" {
+  render $'# Title\n\nSome `code`.\n\n```zsh\nls\n```\n'
+  [[ "${status}" -eq 0 ]]
+  # pre.sourceCode wins over pandoc's transparent .sourceCode, for a highlighted block
+  [[ "${output}" == *'pre, pre.sourceCode {'* ]]
+  [[ "${output}" == *':not(pre) > code {'* ]]
+}
+
+@test "a PDF with Typst has its code styled, for highlighted and plain blocks, and inline code" {
+  command -v typst >/dev/null || skip "typst is not installed"
+  printf '# Title\n\nSome `code`.\n\n```zsh\nls\n```\n\n```\nplain\n```\n' > doc.md
+  run --separate-stderr "${MDRENDER}" --format pdf --pdf-engine typst --output doc.pdf doc.md \
+    -- --verbose
+  [[ "${status}" -eq 0 ]]
+  [[ -s doc.pdf ]]
+  [[ "${stderr}" == *'style.typ'* ]]
+}
+
+@test "a PDF with LaTeX has its code blocks styled, also with only a plain block" {
+  command -v xelatex >/dev/null || command -v lualatex >/dev/null || command -v tectonic >/dev/null \
+    || command -v pdflatex >/dev/null || skip "LaTeX is not installed"
+  printf '# Title\n\nSome `code`.\n\n```zsh\nls\n```\n\n```\nplain\n```\n' > doc.md
+  run --separate-stderr "${MDRENDER}" --format pdf --pdf-engine latex --output doc.pdf doc.md \
+    -- --verbose
+  [[ "${status}" -eq 0 ]]
+  [[ -s doc.pdf ]]
+  [[ "${stderr}" == *'code.tex'* ]]
+  # Without a highlighted block, pandoc defines no Shaded environment, which must not fail.
+  printf '# Title\n\n```\nplain\n```\n' > plain.md
+  run --separate-stderr "${MDRENDER}" --format pdf --pdf-engine latex --output plain.pdf plain.md
+  [[ "${status}" -eq 0 ]]
+  [[ -s plain.pdf ]]
+}
+
+@test "DOCX and ODT code gets the background, and code blocks the border, but not with an own reference document" {
+  printf '# Title\n\nSome `code`.\n\n```zsh\nls\n```\n' > doc.md
+  run --separate-stderr "${MDRENDER}" --format docx doc.md
+  [[ "${status}" -eq 0 ]]
+  python3 -c '
+import re, sys, zipfile
+styles = zipfile.ZipFile("doc.docx").read("word/styles.xml").decode()
+block = re.search(r"<w:style\b[^>]*w:styleId=\"SourceCode\".*?</w:style>", styles, re.S).group(0)
+inline = re.search(r"<w:style\b[^>]*w:styleId=\"VerbatimChar\".*?</w:style>", styles, re.S).group(0)
+shading = r"<w:shd\b[^>]*w:fill=\"F6F6F6\""
+ok = (re.search(shading, block) and re.search(r"<w:left\b[^>]*w:color=\"DDDDDD\"", block)
+      and re.search(shading, inline))
+sys.exit(0 if ok else 1)'
+  run --separate-stderr "${MDRENDER}" --format odt doc.md
+  [[ "${status}" -eq 0 ]]
+  python3 -c '
+import re, sys, zipfile
+styles = zipfile.ZipFile("doc.odt").read("styles.xml").decode()
+block = re.search(r"<style:style style:name=\"Preformatted_20_Text\".*?</style:style>", styles, re.S).group(0)
+inline = re.search(r"<style:style style:name=\"Source_20_Text\".*?</style:style>", styles, re.S).group(0)
+ok = ("fo:background-color=\"#f6f6f6\"" in block and "fo:border=\"0.5pt solid #dddddd\"" in block
+      and "style:contextual-spacing=\"true\"" in block and "fo:background-color=\"#f6f6f6\"" in inline)
+sys.exit(0 if ok else 1)'
+
+  pandoc -o own.docx --print-default-data-file reference.docx
+  run --separate-stderr "${MDRENDER}" --format docx --reference-doc own.docx doc.md
+  [[ "${status}" -eq 0 ]]
+  [[ "$(zip_member doc.docx word/styles.xml)" != *'F6F6F6'* ]]
+}
+
+@test "--style pandoc leaves out the mdrender style, but keeps the fixes" {
+  local text=$'# Title\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nSome `code`.\n\n```zsh\nls\n```\n'
+  render "${text}" --style pandoc
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" != *'pre, pre.sourceCode {'* ]]
+
+  printf '%s' "${text}" > doc.md
+  run --separate-stderr "${MDRENDER}" --style pandoc --format docx doc.md
+  [[ "${status}" -eq 0 ]]
+  [[ "$(zip_member doc.docx word/styles.xml)" != *'F6F6F6'* ]]
+  [[ "$(zip_member doc.docx word/theme/theme1.xml)" != *'typeface="Cambria"'* ]]
+  # Word's compatibility setting is a fix, so it stays.
+  [[ "$(zip_member doc.docx word/settings.xml)" =~ w:name=\"compatibilityMode\"[^\>]*w:val=\"15\" ]]
+
+  run --separate-stderr "${MDRENDER}" --style pandoc --format odt doc.md
+  [[ "${status}" -eq 0 ]]
+  [[ "$(zip_member doc.odt styles.xml)" != *'Caladea'* ]]
+  [[ "$(zip_member doc.odt styles.xml)" != *'#f6f6f6'* ]]
+  # The page break style is a fix, so it stays.
+  [[ "$(zip_member doc.odt styles.xml)" == *'style:name="Pagebreak"'* ]]
+
+  if command -v typst >/dev/null; then
+    run --separate-stderr "${MDRENDER}" --style pandoc --format pdf --pdf-engine typst \
+      --output doc.pdf doc.md -- --verbose
+    [[ "${status}" -eq 0 ]]
+    [[ "${stderr}" != *'style.typ'* && "${stderr}" == *'tables.typ'* ]]
+  fi
+}
+
+@test "the mdrender style highlights code with kate, which --syntax-highlighting after -- overrides" {
+  local text=$'# Title\n\n```zsh\nsudo ls\n```\n'
+  render "${text}"
+  [[ "${status}" -eq 0 ]]
+  # Kate's function color, and its white background taken away from the block
+  [[ "${output}" == *'code span.fu { color: #644a9b'* ]]
+  [[ "${output}" == *$'div.sourceCode {'*'background-color: transparent'* ]]
+  render "${text}" --style pandoc
+  [[ "${output}" != *'#644a9b'* ]]
+  # Zenburn's normal text color
+  render "${text}" -- --syntax-highlighting=zenburn
+  [[ "${output}" == *'#dcdccc'* && "${output}" != *'#644a9b'* ]]
+}
+
+@test "DOCX token styles don't get the white background of kate, but an alert keeps its own" {
+  printf '# Title\n\n```zsh\nsudo ls\n```\n' > doc.md
+  run --separate-stderr "${MDRENDER}" --format docx doc.md
+  [[ "${status}" -eq 0 ]]
+  python3 -c '
+import re, sys, zipfile
+styles = zipfile.ZipFile("doc.docx").read("word/styles.xml").decode()
+tokens = dict(re.findall(r"<w:style\b[^>]*w:styleId=\"(\w+Tok)\"[^>]*>(.*?)</w:style>", styles, re.S))
+white = [name for name, text in tokens.items() if re.search(r"w:fill=\"ffffff\"", text, re.I)]
+ok = "NormalTok" in tokens and not white and "w:shd" in tokens.get("AlertTok", "")
+sys.exit(0 if ok else 1)'
+}
+
+@test "a dark HTML page gets the highlighting colors of a dark style, from pandoc" {
+  local text=$'# Title\n\n```zsh\nls\n```\n'
+  render "${text}" --dark
+  [[ "${status}" -eq 0 ]]
+  # Breeze Dark's normal text color, on screen only, so printing stays light
+  [[ "${output}" =~ @media\ screen\ \{[[:space:]]*code\ span\ \{\ color:\ \#cfcfc2 ]]
+  render "${text}" --theme system
+  [[ "${output}" =~ prefers-color-scheme:\ dark\)\ \{[[:space:]]*code\ span\ \{\ color:\ \#cfcfc2 ]]
+  render "${text}" --dark --style pandoc
+  [[ "${output}" == *'#cfcfc2'* ]]
+  render "${text}"
+  [[ "${output}" != *'#cfcfc2'* ]]
+}
+
+@test "an unknown style fails" {
+  render $'# Title\n' --style fancy
+  [[ "${status}" -eq 1 ]]
+  [[ "${stderr}" == "mdrender: unsupported style fancy (use mdrender or pandoc)" ]]
 }
 
 @test "--link-ext rewrites relative .md links, and leaves web links alone" {

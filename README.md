@@ -122,6 +122,7 @@ mdrender [option...] [file.md ...] [-- extra pandoc options]
   --max-width LENGTH    HTML content width limit (default: none, full width).
   --theme THEME         HTML theme: light (default), dark or system.
   --dark                Short for --theme dark.
+  --style STYLE         The look: mdrender (default), or pandoc for pandoc's own look.
   --paper SIZE          docx/odt/pdf paper size: a3, a4 (default), a5, letter, legal.
   --landscape           docx/odt/pdf landscape orientation.
   --page-margin LENGTH  docx/odt/pdf page margin on all sides (default: 2cm).
@@ -207,8 +208,15 @@ change that.
 Pandoc's default template (pandoc 3.12 or later) defines both color sets. `mdrender` chooses between
 them with the CSS property `color-scheme`. Printed pages are always light.
 
+For the look of code, and for a style of your own, see [Style](#style).
+
 Diagrams are drawn for a light background, and are hard to read on a dark page. So every diagram
 sits on a light panel with rounded corners. On a light page, that panel is invisible.
+
+Pandoc's syntax highlighting colors are made for a light page too. On a dark page, code gets the
+colors of pandoc's own Breeze Dark style instead, the dark counterpart of `kate`. `mdrender` asks
+pandoc for them on each run, so they follow pandoc's changes. With `--theme system`, they apply when
+the system is dark. This happens with either `--style`, as it is needed to read the code.
 
 ### DOCX and ODT page setup
 
@@ -277,6 +285,9 @@ Some notes per engine:
   It also shows the checkboxes of task lists (`- [ ]` and `- [x]`) as the math symbols `□` and `⊠`,
   as LaTeX does. Typst's default font has no checkbox characters. In a list of only task items,
   the checkbox replaces the bullet, as in the HTML.
+
+  Code is highlighted with Typst's own colors, which differ noticeably from those of pandoc's `kate`
+  in the other formats. See [Code](#code).
 - **LaTeX** uses `xelatex`, `lualatex`, `tectonic`, or `pdflatex`, whichever is found first.
   Tectonic is the smallest LaTeX to install. It downloads the packages it needs on first use. A full
   TeX Live, or MacTeX on macOS, also works, but is several gigabytes. BasicTeX
@@ -556,6 +567,113 @@ example, is not allowed to by its sandbox, and Firefox ignores such links. So in
 other local files become plain text, also without `--link-ext`. Web links and links within the
 document stay links. With Typst and LaTeX, `mdrender` also colors links blue, because both engines
 show them as plain text by default.
+
+### Style
+
+`--style` chooses the look. The default, `mdrender`, gives every format the same look:
+
+- Code gets a grey background, and code blocks a thin border. See [Code](#code).
+- Syntax highlighting uses the colors of pandoc's `kate` style, except in a PDF made with Typst.
+- DOCX and ODT get the serif font and the headings of the PDF. DOCX tables are centered.
+- Typst and LaTeX show links in blue. Typst makes the header row of a table bold.
+
+`--style pandoc` leaves all of that out, so you get pandoc's own look. That is the base for a style
+of your own, see [A style of your own](#a-style-of-your-own). The fixes for correct output stay, as
+they aren't a matter of taste:
+
+- the page setup, table layout, and table column widths;
+- the task list checkboxes in Typst and WeasyPrint;
+- the code font and `\sloppy` with LaTeX;
+- the table of contents, and the page break style and Word compatibility in DOCX and ODT.
+
+#### Code
+
+Code blocks get a light grey background (`#f6f6f6`) and a thin border (`#dddddd`). Inline code gets
+the same background, without a border:
+
+| Format                          | Code blocks                     | Inline code   |
+| ------------------------------- | ------------------------------- | ------------- |
+| HTML, PDF with WeasyPrint       | Background, border, round edges | Background    |
+| PDF with Typst                  | Background, border, round edges | Background    |
+| PDF with LaTeX                  | Background, border, round edges | No background |
+| DOCX, ODT, PDF with LibreOffice | Background, border              | Background    |
+
+- On a dark HTML page, both are dark grey: a `#262626` background and a `#404040` border.
+- Syntax highlighting uses the colors of pandoc's `kate` style, and `breezedark` on a dark HTML
+  page. Both come from the same family, KDE's. Typst keeps its own highlighting. With a pandoc
+  style, pandoc writes code with functions of its own, which the Typst code rules don't style.
+- So a PDF made with Typst, the engine `mdrender` picks first, has Typst's own colors. They differ
+  noticeably from `kate`'s. For `kate`'s colors in a PDF, use `--pdf-engine latex`.
+- Another pandoc style overrides `kate`, e.g. `-- --syntax-highlighting=zenburn`. The background and
+  border stay. Typst then gets that style, but loses the background and border.
+- LaTeX can't give inline code a background. A colored box can't break across lines, and
+  [long inline code](#long-inline-code) must be able to break.
+- DOCX and ODT get the style only with pandoc's own reference document. Your own `--reference-doc`
+  keeps its own code styles.
+
+#### A style of your own
+
+Start from `--style pandoc`, and add your own styling in the way each format has. Anything after
+`--` goes to pandoc. These examples give code blocks a light blue background and a dashed border.
+
+HTML, and PDF with WeasyPrint: a stylesheet, which `mdrender` embeds in the HTML.
+
+```css
+/* code.css */
+pre { padding: 0.6em; border: 1px dashed grey; background-color: #f7f7ff; }
+```
+
+```sh
+mdrender --style pandoc notes.md -- --css code.css
+```
+
+PDF with Typst: rules in a Typst file, added to the document's header.
+
+```typst
+// code.typ
+#show raw.where(block: true): block.with(
+  width: 100%, inset: 0.6em, fill: rgb("#f7f7ff"), stroke: (paint: gray, dash: "dashed"))
+```
+
+```sh
+mdrender --style pandoc -p --pdf-engine typst notes.md -- --include-in-header code.typ
+```
+
+PDF with LaTeX: a highlighted code block is a `Shaded` environment, which you can redefine. Pandoc
+defines it only when a block is highlighted, so `\providecommand` makes sure it exists. A plain code
+block is a `verbatim` environment, which the two hooks place in the same box.
+
+```latex
+% code.tex
+\usepackage{tcolorbox}
+\tcbuselibrary{breakable,skins}
+\providecommand{\Shaded}{}\providecommand{\endShaded}{}
+\renewenvironment{Shaded}{\begin{tcolorbox}[breakable, enhanced, colback=blue!3,
+  borderline={0.4pt}{0pt}{gray, dashed}, boxrule=0pt]}{\end{tcolorbox}}
+\AddToHook{env/verbatim/before}{\begin{Shaded}}
+\AddToHook{env/verbatim/after}{\end{Shaded}}
+```
+
+```sh
+mdrender --style pandoc -p --pdf-engine latex notes.md -- --include-in-header code.tex
+```
+
+DOCX and ODT, and PDF with LibreOffice: your own reference document, with `--reference-doc`. It
+keeps its own styles, also without `--style pandoc`. Start from pandoc's, and change the styles of
+code in Word or LibreOffice:
+
+```sh
+pandoc -o mine.docx --print-default-data-file reference.docx
+mdrender -f docx --reference-doc mine.docx notes.md
+```
+
+| Format | Code blocks                       | Inline code                   |
+| ------ | --------------------------------- | ----------------------------- |
+| DOCX   | Paragraph style Source Code       | Character style Verbatim Char |
+| ODT    | Paragraph style Preformatted Text | Character style Source Text   |
+
+In DOCX, pandoc adds the Source Code style only when the reference document lacks it. So add it
+yourself to change it: write a document with a code block, and use that as the base.
 
 ### Long inline code
 
