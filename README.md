@@ -9,7 +9,8 @@ sensible defaults:
   ODT, and PDF get PNG.
 - Links to other Markdown files can be rewritten to the output format, e.g. `other.md` becomes
   `other.html`.
-- Directives in the document, as invisible HTML comments: the document language, and page breaks.
+- Directives in the document, as invisible HTML comments: the document language, a page header
+  and footer, and page breaks.
 - A table of contents where the document says `[[_TOC_]]` or `[TOC]`, as in GitLab. A list between
   two `<!-- TOC -->` lines, as IntelliJ IDEA writes it, is brought up to date in the output. DOCX,
   ODT, and PDF get a real table of contents, with page numbers.
@@ -37,7 +38,8 @@ MarkDownRender/
 ├── lua-filter/
 │   ├── code-breaks.lua   lets long inline code break across lines
 │   ├── diagram.lua       turns Mermaid, Graphviz and draw.io diagrams into images
-│   ├── directives.lua    handles directives (document language, page breaks), keeps the title first
+│   ├── directives.lua    handles directives (language, header, footer, page breaks), keeps the title first
+│   ├── header-footer.lua puts the page header and footer in each format
 │   ├── md-links.lua      rewrites links to .md files
 │   ├── table-widths.lua  fits table columns to their content for LaTeX, DOCX, and ODT
 │   └── toc.lua           makes a table of contents for [[_TOC_]], [TOC], and <!-- TOC --> lists
@@ -354,10 +356,12 @@ The language affects:
 `directives.lua` handles directives in the document. A directive is an HTML comment on a line of its
 own, so GitHub, GitLab, and other Markdown viewers don't show it:
 
-| Directive           | Effect                                                                 |
-| ------------------- | ---------------------------------------------------------------------- |
-| `<!-- lang: nl -->` | The document language, unless set otherwise, see [Language](#language) |
-| `<!-- newpage -->`  | A page break                                                           |
+| Directive               | Effect                                                                 |
+| ----------------------- | ---------------------------------------------------------------------- |
+| `<!-- lang: nl -->`     | The document language, unless set otherwise, see [Language](#language) |
+| `<!-- header: TEXT -->` | The page header, see [Header and footer](#header-and-footer)           |
+| `<!-- footer: TEXT -->` | The page footer, see [Header and footer](#header-and-footer)           |
+| `<!-- newpage -->`      | A page break                                                           |
 
 A page break works in every output format with pages:
 
@@ -391,6 +395,65 @@ Twee pagina's samenvatting.
 
 ## Meer lezen
 ```
+
+### Header and footer
+
+The `header` and `footer` directives give the document a page header and footer. YAML metadata
+`header:` and `footer:` set them too, and win over a directive. The first directive of each counts.
+
+A `|` splits the text into parts:
+
+- one part goes on the left;
+- two parts go on the left and the right;
+- three parts go on the left, in the center, and on the right.
+
+More than three parts give a warning, and the rest goes into the right part. `{page}` is the page
+number, and `{pages}` the number of pages. The text is plain text, so Markdown in it shows as typed.
+
+```markdown
+<!-- lang: nl -->
+<!-- footer: Versie 0.1 — Hayo Baan, 2 december 2026 | | {page}/{pages} -->
+
+# Managementsamenvatting
+```
+
+Each output gets them in its own way:
+
+| Output               | Header and footer                                                      |
+| -------------------- | ---------------------------------------------------------------------- |
+| PDF with Typst       | On every page, in small gray text                                      |
+| PDF with LaTeX       | On every page, in small gray text, also on the title page              |
+| PDF with WeasyPrint  | On every page, as CSS `@page` margin boxes                             |
+| PDF with LibreOffice | On every page, as in ODT                                               |
+| DOCX                 | On every page, with page number fields                                 |
+| ODT                  | On every page, on the master page                                      |
+| HTML on screen       | Once: the header above the title, the footer below the text            |
+| HTML, printed        | On every page in browsers with margin boxes, such as Chrome; else once |
+
+A web page has no pages. On screen, a part with `{page}` or `{pages}` is therefore left out.
+
+When printing, browsers differ. Chrome supports CSS margin boxes, and prints the parts on every
+page. A small script detects that support and hides the single header and footer, so they don't show
+twice. Firefox and Safari have no margin boxes yet. They print the single header and footer: the
+header on the first page, and the footer on the last.
+
+`header-footer.lua` writes the HTML through pandoc's `include-before` and `include-after`. Pandoc's
+`--include-before-body` and `--include-after-body`, passed after `--`, replace them.
+
+For Typst, the filter writes the parts as an invisible `metadata` element. `mdrender` adds a page
+rule that reads it. Without that rule, as when using the filter directly, a Typst PDF has no header
+or footer.
+
+For LaTeX, the filter defines a page style. It replaces `plain`, which `\maketitle` gives the title
+page. `{pages}` refers to a label at the end of the text. A float placed after that, on a later
+page, isn't counted.
+
+Pandoc's DOCX and ODT writers have no header or footer. The filter writes the parts to a JSON file,
+and `mdrender` adds them to the document. Each becomes one paragraph, with tab stops at the center
+and the right of the text area. In an ODT, a footer replaces the page number of the reference
+document, and a header alone leaves it. In a DOCX, they replace the default header and footer of an
+own reference document. Using the filter directly, without `mdrender`, a DOCX or ODT gets no header
+or footer, with a warning.
 
 ### Table of contents
 
@@ -741,6 +804,7 @@ Pandoc finds the installed filters by name:
 pandoc -s --embed-resources -L diagram.lua input.md -o output.html
 pandoc -L md-links.lua -M md-link-ext=html input.md -o output.html
 pandoc -L directives.lua input.md -o output.pdf
+pandoc -s -L directives.lua -L header-footer.lua input.md -o output.html
 pandoc -L toc.lua -M toc-skip-title=true --shift-heading-level-by=-1 input.md -o output.pdf
 pandoc -L toc.lua input.md -o output.docx
 pandoc -L code-breaks.lua input.md -o output.pdf
@@ -750,19 +814,21 @@ pandoc --columns=10000 -L table-widths.lua -M table-text-width=170mm input.md -o
 
 Settings:
 
-| Setting                         | Filter             | Purpose                                        |
-| ------------------------------- | ------------------ | ---------------------------------------------- |
-| metadata `md-link-ext`          | `md-links.lua`     | New link extension, e.g. `html`                |
-| metadata `md-link-unlink`       | `md-links.lua`     | `true`: links to local files become plain text |
-| metadata `diagram-max-width`    | `diagram.lua`      | Maximum PNG width, e.g. `170mm`                |
-| metadata `diagram-max-height`   | `diagram.lua`      | Maximum PNG height, e.g. `237mm`               |
-| metadata `diagram-format`       | `diagram.lua`      | Image type: `svg` or `png`                     |
-| metadata `table-text-width`     | `table-widths.lua` | Text width for tables, e.g. `170mm`            |
-| metadata `toc-skip-title`       | `toc.lua`          | `true`: leave level-1 headings out of the list |
-| environment `DIAGRAM_CACHE_DIR` | `diagram.lua`      | Cache location                                 |
-| environment `DIAGRAM_MMDC`      | `diagram.lua`      | `mmdc` executable                              |
-| environment `DIAGRAM_DOT`       | `diagram.lua`      | `dot` executable                               |
-| environment `DIAGRAM_DRAWIO`    | `diagram.lua`      | draw.io executable                             |
+| Setting                         | Filter              | Purpose                                                 |
+| ------------------------------- | ------------------- | ------------------------------------------------------- |
+| metadata `md-link-ext`          | `md-links.lua`      | New link extension, e.g. `html`                         |
+| metadata `md-link-unlink`       | `md-links.lua`      | `true`: links to local files become plain text          |
+| metadata `diagram-max-width`    | `diagram.lua`       | Maximum PNG width, e.g. `170mm`                         |
+| metadata `diagram-max-height`   | `diagram.lua`       | Maximum PNG height, e.g. `237mm`                        |
+| metadata `diagram-format`       | `diagram.lua`       | Image type: `svg` or `png`                              |
+| metadata `table-text-width`     | `table-widths.lua`  | Text width for tables, e.g. `170mm`                     |
+| metadata `header-footer-paged`  | `header-footer.lua` | `true`: HTML gets only the margin boxes, for WeasyPrint |
+| metadata `header-footer-file`   | `header-footer.lua` | DOCX and ODT: file to write the parts to, as JSON       |
+| metadata `toc-skip-title`       | `toc.lua`           | `true`: leave level-1 headings out of the list          |
+| environment `DIAGRAM_CACHE_DIR` | `diagram.lua`       | Cache location                                          |
+| environment `DIAGRAM_MMDC`      | `diagram.lua`       | `mmdc` executable                                       |
+| environment `DIAGRAM_DOT`       | `diagram.lua`       | `dot` executable                                        |
+| environment `DIAGRAM_DRAWIO`    | `diagram.lua`       | draw.io executable                                      |
 
 ## Emacs
 
@@ -824,6 +890,8 @@ Without it, they run one at a time.
   contents from the headings themselves. They can't leave out one heading.
 - **A DOCX or ODT table of contents needs LibreOffice.** Without it, the table of contents stays
   empty until Word or LibreOffice updates it, see [Table of contents](#table-of-contents).
+- **Long header and footer parts can overlap.** In LaTeX, DOCX, and ODT, the parts don't wrap. A
+  long left part runs into the center part, see [Header and footer](#header-and-footer).
 - **`mmdc` errors are verbose.** When a diagram is invalid, `mmdc` prints a stack trace to stderr.
 
 ## Alternatives

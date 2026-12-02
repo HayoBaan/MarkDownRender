@@ -9,6 +9,12 @@ do not show them:
       when the metadata has no lang yet, so YAML metadata (lang: nl) and pandoc's
       --metadata lang=... take precedence. The first lang directive counts.
 
+  <!-- header: Left | Center | Right -->
+  <!-- footer: Version 1.0 | | {page}/{pages} -->
+      The text of the page header or footer, which header-footer.lua shows. Used
+      only when the metadata has no header or footer yet, as with lang. The first
+      directive of each counts.
+
   <!-- newpage -->
       A page break. \newpage on a line of its own works too, but Markdown viewers
       show it as text.
@@ -58,6 +64,19 @@ local function lang_directive(block)
   return text and text:match("^lang:%s*([%w%-]+)$")
 end
 
+--- Returns the name and text of a header or footer directive, or nil.
+local function header_footer_directive(block)
+  local text = comment_text(block)
+  if not text then
+    return nil
+  end
+  local name, value = text:match("^(%a+):%s*(.-)$")
+  if name == "header" or name == "footer" then
+    return name, value
+  end
+  return nil
+end
+
 --- Succeeds for a page break: a newpage comment or a \newpage raw TeX block.
 local function is_page_break(block)
   if block.format == "tex" or block.format == "latex" then
@@ -98,11 +117,17 @@ end
 
 function Pandoc(doc)
   local lang = nil
+  local header_footer = {}
   doc = doc:walk({
     RawBlock = function(block)
       local code = lang_directive(block)
       if code then
         lang = lang or code
+        return {}
+      end
+      local name, value = header_footer_directive(block)
+      if name then
+        header_footer[name] = header_footer[name] or value
         return {}
       end
       if is_page_break(block) then
@@ -114,6 +139,11 @@ function Pandoc(doc)
   doc.blocks = move_leading_comments(doc.blocks)
   if lang and doc.meta.lang == nil then
     doc.meta.lang = pandoc.MetaString(lang)
+  end
+  for name, value in pairs(header_footer) do
+    if doc.meta[name] == nil then
+      doc.meta[name] = pandoc.MetaString(value)
+    end
   end
   return doc
 end

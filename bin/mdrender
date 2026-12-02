@@ -51,6 +51,11 @@
 # Directives in the document, each an HTML comment on a line of its own:
 #   <!-- lang: nl -->     Document language, unless --lang or YAML sets one.
 #   <!-- newpage -->      Page break in docx, odt, pdf, and printed html.
+#   <!-- header: TEXT --> and <!-- footer: TEXT -->
+#                         Page header and footer, unless YAML sets one. | splits
+#                         TEXT into left | center | right parts. {page} is the
+#                         page number, and {pages} the number of pages. A web
+#                         page shows each once, without the page numbers.
 #
 # A paragraph that is only [[_TOC_]] or [TOC], as GitLab writes it, becomes a table of contents. So
 # does a list between two <!-- TOC --> lines, as IntelliJ IDEA writes it. It is updated in the
@@ -81,7 +86,7 @@
 set -euo pipefail
 
 readonly PROGRAM="$(basename "$0")"
-readonly VERSION="0.008"
+readonly VERSION="0.009"
 
 # The colors of code in every format: the background of code blocks and inline code, and the border
 # of code blocks. The dark ones are for a dark HTML page.
@@ -305,6 +310,7 @@ esac
 pandoc_data_dir="$(pandoc_user_data_dir)"
 diagram_filter="$(find_filter diagram.lua)"
 directives_filter="$(find_filter directives.lua)"
+header_footer_filter="$(find_filter header-footer.lua)"
 toc_filter="$(find_filter toc.lua)"
 links_filter="$(find_filter md-links.lua)"
 code_breaks_filter="$(find_filter code-breaks.lua)"
@@ -312,6 +318,9 @@ table_widths_filter="$(find_filter table-widths.lua)"
 
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "${tmp_dir}"' EXIT
+
+# The parts of the header and footer of a DOCX or ODT, as header-footer.lua writes them.
+header_footer_file="${tmp_dir}/header-footer.json"
 
 # Writes a copy of a docx or odt reference document with the requested page setup. An odt also gets
 # the paragraph style for page breaks. When the base is pandoc's built-in default:
@@ -857,6 +866,46 @@ TYPST
   echo "${file}"
 }
 
+# Writes the Typst page rule for the header and footer, and prints its path. header-footer.lua writes
+# their parts as a metadata element, which the rule queries. A set page rule in the body would start
+# a new page, so the rule comes in the header, for every document.
+#   - {page} and {pages} become the page number and the number of pages.
+#   - Without a footer, the page number shows as Typst shows it by default, when page numbering is
+#     on. Pandoc turns it on with its page-numbering variable.
+typst_header_footer_rules() {
+  local file="${tmp_dir}/header-footer.typ"
+  cat > "${file}" <<'TYPST'
+// Returns the header or footer from header-footer.lua as a row of three
+// parts, or none when the document has none.
+#let mdrender-header-footer(name) = context {
+  let found = query(<mdrender-header-footer>)
+  let parts = if found.len() > 0 { found.first().value.at(name, default: none) }
+  if parts == none {
+    if name == "footer" and page.numbering != none {
+      align(center, counter(page).display(page.numbering))
+    }
+    return
+  }
+  let page-number = str(counter(page).get().first())
+  let pages = str(counter(page).final().first())
+  let filled = parts.map(part => part.replace("{pages}", pages).replace("{page}", page-number))
+  set text(size: 0.8em, fill: luma(106))
+  grid(
+    columns: (1fr, auto, 1fr),
+    column-gutter: 1em,
+    align(start, filled.at(0)),
+    align(center, filled.at(1)),
+    align(end, filled.at(2)),
+  )
+}
+#set page(
+  header: mdrender-header-footer("header"),
+  footer: mdrender-header-footer("footer"),
+)
+TYPST
+  echo "${file}"
+}
+
 # Writes Typst rules for task list checkboxes, and prints their path. Pandoc writes a task list item
 # as a bullet item that starts with ☐ or ☒.
 #   - Typst's default font has neither glyph, so the fallback font picks them, and on macOS ☐
@@ -1065,6 +1114,223 @@ os.replace(temporary, path)
 PYTHON
 }
 
+# Adds a header and footer to a DOCX or ODT, which pandoc's writers can't make. The parts come from
+# the JSON file that header-footer.lua writes. Each becomes one small gray paragraph, with a center
+# and a right tab stop at the middle and the end of the text width, taken from the document's page
+# setup. {page} and {pages} become the page number and page count fields. In an ODT, they replace
+# the footer with the page number of the reference document. Arguments: the DOCX or ODT, which is
+# changed in place, and the JSON file.
+add_header_footer() {
+  python3 - "$1" "$2" <<'PYTHON'
+import json
+import os
+import re
+import sys
+import zipfile
+from xml.sax.saxutils import escape
+
+path, parts_file = sys.argv[1], sys.argv[2]
+with open(parts_file, encoding="utf-8") as file:
+    PARTS = json.load(file)
+SIDES = ("left", "center", "right")
+GRAY = "6A6A6A"
+SIZE_PT = 9
+# The spacing of a header in an ODT, like that of the footer in pandoc's reference document.
+HEADER_STYLE = ('<style:header-style><style:header-footer-properties fo:min-height="0.4in" '
+                'fo:margin-left="0in" fo:margin-right="0in" fo:margin-bottom="0.2in" '
+                'style:dynamic-spacing="false"/></style:header-style>')
+MM_PER_UNIT = {"mm": 1, "cm": 10, "in": 25.4, "pt": 25.4 / 72, "pc": 25.4 / 6}
+
+
+def split(part):
+    """Returns the part as (is_placeholder, text) pairs: the text, or page or pages."""
+    return [(index % 2 == 1, piece) for index, piece in enumerate(re.split(r"\{(pages?)\}", part))
+            if piece]
+
+
+# DOCX
+
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+DOCX_PARTS = {
+    "header": ("hdr", "headerReference", "mdrender-header.xml"),
+    "footer": ("ftr", "footerReference", "mdrender-footer.xml"),
+}
+
+
+def docx_run(content):
+    """Returns a run of small gray text with the content."""
+    return (f'<w:r><w:rPr><w:color w:val="{GRAY}"/><w:sz w:val="{SIZE_PT * 2}"/></w:rPr>'
+            f"{content}</w:r>")
+
+
+def docx_paragraph(parts, width):
+    """Returns the paragraph of a header or footer, with the text width in twips."""
+    runs = []
+    for side in SIDES:
+        if side != "left":
+            runs.append(docx_run("<w:tab/>"))
+        for placeholder, piece in split(parts[side]):
+            if placeholder:
+                # A complex field, as LibreOffice ignores the format of a simple field's result.
+                field = "PAGE" if piece == "page" else "NUMPAGES"
+                runs += [docx_run('<w:fldChar w:fldCharType="begin"/>'),
+                         docx_run(f'<w:instrText xml:space="preserve"> {field} </w:instrText>'),
+                         docx_run('<w:fldChar w:fldCharType="separate"/>'),
+                         docx_run("<w:t>1</w:t>"),
+                         docx_run('<w:fldChar w:fldCharType="end"/>')]
+            else:
+                runs.append(docx_run(f'<w:t xml:space="preserve">{escape(piece)}</w:t>'))
+    return ('<w:p><w:pPr><w:tabs>'
+            f'<w:tab w:val="center" w:pos="{width // 2}"/><w:tab w:val="right" w:pos="{width}"/>'
+            '</w:tabs><w:spacing w:before="0" w:after="0"/></w:pPr>' + "".join(runs) + "</w:p>")
+
+
+def docx_text_width(document):
+    """Returns the text width of the document's last section, in twips."""
+    section = re.findall(r"<w:sectPr\b.*?</w:sectPr>", document, re.S)[-1]
+    size = re.search(r'<w:pgSz\b[^>]*\bw:w="(\d+)"', section)
+    margins = re.search(r"<w:pgMar\b[^>]*>", section)
+    left = re.search(r'\bw:left="(\d+)"', margins.group(0))
+    right = re.search(r'\bw:right="(\d+)"', margins.group(0))
+    return int(size.group(1)) - int(left.group(1)) - int(right.group(1))
+
+
+def docx_sections(document):
+    """Returns the document with each section referring to the header and footer parts. They
+    replace the default ones of the reference document."""
+    def refer(match):
+        section = match.group(0)
+        references = ""
+        for name in PARTS:
+            _, element, _ = DOCX_PARTS[name]
+            section = re.sub(rf'<w:{element}\b[^>]*\bw:type="default"[^>]*/>', "", section)
+            references += f'<w:{element} w:type="default" r:id="rIdMdrender{name.title()}"/>'
+        opening = re.match(r"<w:sectPr\b[^>]*>", section).group(0)
+        return opening + references + section[len(opening):]
+
+    if 'xmlns:r="' not in document[:document.index("<w:body")]:
+        document = document.replace("<w:document ", f'<w:document xmlns:r="{R}" ', 1)
+    return re.sub(r"<w:sectPr\b.*?</w:sectPr>", refer, document, flags=re.S)
+
+
+def docx_files(source):
+    """Returns the changed and added files of the DOCX, by name."""
+    document = source.read("word/document.xml").decode("utf-8")
+    width = docx_text_width(document)
+    files = {"word/document.xml": docx_sections(document)}
+    relationships = source.read("word/_rels/document.xml.rels").decode("utf-8")
+    types = source.read("[Content_Types].xml").decode("utf-8")
+    for name, parts in PARTS.items():
+        root, _, file = DOCX_PARTS[name]
+        files[f"word/{file}"] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            f'<w:{root} xmlns:w="{W}">{docx_paragraph(parts, width)}</w:{root}>')
+        relationships = relationships.replace("</Relationships>", (
+            f'<Relationship Id="rIdMdrender{name.title()}" Target="{file}" Type="'
+            f'http://schemas.openxmlformats.org/officeDocument/2006/relationships/{name}"/>'
+            "</Relationships>"))
+        types = types.replace("</Types>", (
+            f'<Override PartName="/word/{file}" ContentType="application/'
+            f'vnd.openxmlformats-officedocument.wordprocessingml.{name}+xml"/></Types>'))
+    files["word/_rels/document.xml.rels"] = relationships
+    files["[Content_Types].xml"] = types
+    return files
+
+
+# ODT
+
+def mm(length):
+    """Returns an ODF length, such as 20.0mm or 0.79in, in millimeters."""
+    match = re.fullmatch(r"([\d.]+)(mm|cm|in|pt|pc)", length)
+    return float(match.group(1)) * MM_PER_UNIT[match.group(2)]
+
+
+def odt_text_width(styles, layout_name):
+    """Returns the text width of the page layout, in millimeters."""
+    layout = re.search(rf'<style:page-layout style:name="{layout_name}".*?</style:page-layout>',
+                       styles, re.S).group(0)
+    properties = re.search(r"<style:page-layout-properties\b[^>]*>", layout).group(0)
+
+    def length(attribute):
+        return mm(re.search(rf'\b{attribute}="([^"]+)"', properties).group(1))
+
+    return length("fo:page-width") - length("fo:margin-left") - length("fo:margin-right")
+
+
+def odt_paragraph(parts, style):
+    """Returns the paragraph of a header or footer."""
+    content = []
+    for side in SIDES:
+        if side != "left":
+            content.append("<text:tab/>")
+        for placeholder, piece in split(parts[side]):
+            if placeholder:
+                content.append('<text:page-number text:select-page="current">1</text:page-number>'
+                               if piece == "page" else "<text:page-count>1</text:page-count>")
+            else:
+                content.append(escape(piece))
+    return f'<text:p text:style-name="{style}">' + "".join(content) + "</text:p>"
+
+
+def odt_styles(styles):
+    """Returns the styles with the header and footer on each master page."""
+    def master_page(match):
+        page = match.group(0)
+        layout = re.search(r'style:page-layout-name="([^"]+)"', page).group(1)
+        style = f"MdrenderHeaderFooter{layout}"
+        width = odt_text_width(styles, layout)
+        paragraph_styles.append(
+            f'<style:style style:name="{style}" style:family="paragraph">'
+            '<style:paragraph-properties fo:margin-top="0mm" fo:margin-bottom="0mm">'
+            "<style:tab-stops>"
+            f'<style:tab-stop style:position="{width / 2:.2f}mm" style:type="center"/>'
+            f'<style:tab-stop style:position="{width:.2f}mm" style:type="right"/>'
+            "</style:tab-stops></style:paragraph-properties>"
+            f'<style:text-properties fo:font-size="{SIZE_PT}pt" fo:color="#{GRAY.lower()}"/>'
+            "</style:style>")
+        layouts.add(layout)
+        if page.endswith("/>"):
+            page = page[:-2] + "></style:master-page>"
+        for name in PARTS:
+            page = re.sub(rf"<style:{name}\b(?:[^>]*/>|.*?</style:{name}>)", "", page, flags=re.S)
+        content = "".join(f"<style:{name}>{odt_paragraph(PARTS[name], style)}</style:{name}>"
+                          for name in ("header", "footer") if name in PARTS)
+        opening = re.match(r"<style:master-page\b[^>]*>", page).group(0)
+        return opening + content + page[len(opening):]
+
+    paragraph_styles, layouts = [], set()
+    styles = re.sub(r"<style:master-page\b(?:[^>]*/>|.*?</style:master-page>)", master_page,
+                    styles, flags=re.S)
+    if "header" in PARTS:
+        for layout in layouts:
+            styles = re.sub(
+                rf'(<style:page-layout style:name="{layout}".*?)'
+                r"<style:header-style\b(?:[^>]*/>|.*?</style:header-style>)",
+                lambda match: match.group(1) + HEADER_STYLE, styles, count=1, flags=re.S)
+    return styles.replace("</office:automatic-styles>",
+                          "".join(paragraph_styles) + "</office:automatic-styles>", 1)
+
+
+def odt_files(source):
+    """Returns the changed files of the ODT, by name."""
+    return {"styles.xml": odt_styles(source.read("styles.xml").decode("utf-8"))}
+
+
+temporary = path + ".tmp"
+with zipfile.ZipFile(path) as source, zipfile.ZipFile(temporary, "w") as target:
+    files = docx_files(source) if path.endswith(".docx") else odt_files(source)
+    for info in source.infolist():
+        data = files.pop(info.filename, None)
+        data = source.read(info.filename) if data is None else data.encode("utf-8")
+        # ODT requires an uncompressed mimetype entry, which the original compression keeps.
+        target.writestr(info, data, compress_type=info.compress_type)
+    for name, text in files.items():
+        target.writestr(name, text.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
+os.replace(temporary, path)
+PYTHON
+}
+
 # Succeeds when a DOCX or ODT that pandoc wrote has a table of contents from toc.lua.
 has_toc() {
   python3 - "$1" <<'PYTHON'
@@ -1137,6 +1403,7 @@ render() {
     --standalone
     --resource-path "${resource_dir}"
     --lua-filter "${directives_filter}"
+    --lua-filter "${header_footer_filter}"
     --lua-filter "${toc_filter}"
     --lua-filter "${diagram_filter}"
     --lua-filter "${code_breaks_filter}"
@@ -1206,6 +1473,9 @@ render() {
           --variable "margin-top=0"
           --variable "margin-bottom=0"
           --include-in-header "$(page_css)"
+          # The margin boxes show the header and footer on every page, so they aren't also needed
+          # once, above and below the text.
+          --metadata "header-footer-paged=true"
           --metadata "diagram-format=png"
           "${diagram_size[@]}"
           # Hides warnings about CSS in pandoc's template that only browsers support.
@@ -1223,6 +1493,9 @@ render() {
       # limit, pandoc gives no widths, and the table widths filter sets them from the content. Word
       # and LibreOffice would otherwise give all columns the same width.
       args+=(--reference-doc "$(reference_doc_for "${writer}")" --columns=10000)
+      # The header and footer filter writes the parts here, for add_header_footer.
+      rm -f "${header_footer_file}"
+      args+=(--metadata "header-footer-file=${header_footer_file}")
       # Keeps diagrams and tables within the text area. With an unmodified own reference document
       # the page setup is unknown, so diagrams keep their natural size, and tables get equal
       # columns.
@@ -1240,6 +1513,7 @@ render() {
         --pdf-engine-opt=--root=/
         --include-in-header "$(typst_table_rules)"
         --include-in-header "$(typst_task_list_rules)"
+        --include-in-header "$(typst_header_footer_rules)"
         # Pandoc gives a wide pipe table relative column widths, taken from the lengths of its dash
         # lines. A wide line limit leaves the widths to Typst, which fits them to the content.
         --columns=10000
@@ -1302,6 +1576,9 @@ render() {
       style_docx_code "${document}"
     fi
     [[ "${format}" == "odt" ]] && style_odt_tables "${document}"
+    if [[ -f "${header_footer_file}" ]]; then
+      add_header_footer "${document}" "${header_footer_file}"
+    fi
     fill_toc "${document}" "${name}"
     deliver "${document}" "${target}"
     return
@@ -1314,6 +1591,9 @@ render() {
     local odt="${tmp_dir}/output/${name}.odt"
     pandoc "${args[@]}" ${pandoc_extra[@]+"${pandoc_extra[@]}"} --output "${odt}"
     style_odt_tables "${odt}"
+    if [[ -f "${header_footer_file}" ]]; then
+      add_header_footer "${odt}" "${header_footer_file}"
+    fi
     # A plain conversion leaves a table of contents empty, so toc_update.py updates it first. A
     # private user profile lets the conversion run while LibreOffice is open. Its messages, such as
     # font configuration warnings, are only shown on failure.

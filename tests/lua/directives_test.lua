@@ -4,6 +4,8 @@ directives_test.lua — tests of directives.lua.
 Covered:
   - lang directive: sets the document language and disappears; the first one counts; YAML metadata
     wins over it.
+  - header and footer directives: set the metadata and disappear; the first of each counts; YAML
+    metadata wins over them.
   - page break: the newpage directive and a \newpage line, as the raw code of each writer, and
     nothing for a writer without page breaks.
   - other comments: left alone, except that comments before the first level-1 heading move to just
@@ -36,6 +38,24 @@ end)
 t.test("YAML metadata wins over a lang directive", function()
   local doc = directives("---\nlang: en-GB\n---\n\n<!-- lang: nl -->\n\nText\n")
   t.eq(pandoc.utils.stringify(doc.meta.lang), "en-GB", "the language")
+end)
+
+t.test("header and footer directives set the metadata and disappear", function()
+  local doc = directives("<!-- header: A | B -->\n<!-- footer: {page}/{pages} -->\n\nText\n")
+  t.eq(pandoc.utils.stringify(doc.meta.header), "A | B", "the header")
+  t.eq(pandoc.utils.stringify(doc.meta.footer), "{page}/{pages}", "the footer")
+  t.eq(t.blocks(doc), "Para Text", "the blocks")
+end)
+
+t.test("the first header directive counts", function()
+  local doc = directives("<!-- header: First -->\n\nText\n\n<!-- header: Second -->\n")
+  t.eq(pandoc.utils.stringify(doc.meta.header), "First", "the header")
+  t.eq(t.blocks(doc), "Para Text", "both directives disappear")
+end)
+
+t.test("YAML metadata wins over a footer directive", function()
+  local doc = directives("---\nfooter: From YAML\n---\n\n<!-- footer: From the directive -->\n")
+  t.eq(pandoc.utils.stringify(doc.meta.footer), "From YAML", "the footer")
 end)
 
 t.test("a page break becomes the raw code of each writer", function()

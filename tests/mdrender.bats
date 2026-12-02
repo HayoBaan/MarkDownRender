@@ -37,6 +37,12 @@
 #     and DOCX token styles without kate's white background;
 #   - the highlighting colors of a dark style on a dark HTML page, also with the system theme;
 #   - language: from a lang directive, YAML metadata, --lang, and --gb;
+#   - header and footer from directives:
+#     - in HTML, once on screen and as margin boxes for printing;
+#     - on every page of a PDF with Typst, with page numbers and escaped quotes, and on every page
+#       of a PDF with WeasyPrint, LaTeX, and LibreOffice;
+#     - in a DOCX, as header and footer parts with page fields;
+#     - in an ODT, on the master page, where a header alone keeps the footer's page number;
 #   - links: --link-ext rewrites relative .md links;
 #   - input and output: stdin to stdout, and a file next to the input.
 #
@@ -343,6 +349,97 @@ sys.exit(0 if ok else 1)'
   [[ "${output}" == *'lang="fr"'* ]]
   render $'<!-- lang: nl -->\n\n# Title\n' --gb
   [[ "${output}" == *'lang="en-GB"'* ]]
+}
+
+@test "header and footer directives show once in HTML, and on every printed page" {
+  render $'<!-- header: Draft -->\n<!-- footer: Version 1 | | {page}/{pages} -->\n\n# Title\n\nText\n'
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == *'@top-left { content: "Draft";'* ]]
+  [[ "${output}" == *'@bottom-right { content: counter(page) "/" counter(pages);'* ]]
+  [[ "${output}" == *'<header class="mdrender-header-footer"><span class="left">Draft</span>'* ]]
+  [[ "${output}" == *'<footer class="mdrender-header-footer"><span class="left">Version 1</span>'* ]]
+}
+
+# The first heading stays the title: the footer's metadata element must not come before it.
+@test "a PDF with Typst has the footer on every page, with page numbers, and keeps its title" {
+  command -v typst >/dev/null || skip "typst is not installed"
+  command -v pdftotext >/dev/null || skip "pdftotext is not installed"
+  command -v pdfinfo >/dev/null || skip "pdfinfo is not installed"
+  printf '<!-- footer: Say "hi" | | {page}/{pages} -->\n\n# Title\n\nOne\n\n<!-- newpage -->\n\nTwo\n' > doc.md
+  run --separate-stderr "${MDRENDER}" --format pdf --pdf-engine typst --output doc.pdf doc.md
+  [[ "${status}" -eq 0 ]]
+  run pdftotext -layout doc.pdf -
+  [[ "${output}" =~ Say\ \"hi\"\ +1/2 ]]
+  [[ "${output}" =~ Say\ \"hi\"\ +2/2 ]]
+  run pdfinfo doc.pdf
+  [[ "${output}" =~ Title:\ +Title ]]
+}
+
+@test "a PDF with WeasyPrint has the footer on every page, and not once more" {
+  command -v weasyprint >/dev/null || skip "weasyprint is not installed"
+  command -v pdftotext >/dev/null || skip "pdftotext is not installed"
+  printf '<!-- footer: Version 1 -->\n\n# Title\n\nOne\n\n<!-- newpage -->\n\nTwo\n' > doc.md
+  run --separate-stderr "${MDRENDER}" --format pdf --pdf-engine weasyprint --output doc.pdf doc.md
+  [[ "${status}" -eq 0 ]]
+  [[ "$(pdftotext doc.pdf - | grep -c 'Version 1')" -eq 2 ]]
+}
+
+@test "a PDF with LaTeX has the header and footer on every page, and keeps its title" {
+  command -v pdftotext >/dev/null || skip "pdftotext is not installed"
+  command -v pdfinfo >/dev/null || skip "pdfinfo is not installed"
+  printf '<!-- header: 50%% & more -->\n<!-- footer: Version 1 | | {page} of {pages} -->\n\n# Title\n\nOne\n\n<!-- newpage -->\n\nTwo\n' > doc.md
+  run --separate-stderr "${MDRENDER}" --format pdf --pdf-engine latex --output doc.pdf doc.md
+  [[ "${status}" -eq 0 ]]
+  run pdftotext -layout doc.pdf -
+  [[ "${output}" =~ 50%\ \&\ more.*One.*Version\ 1\ +1\ of\ 2.*50%\ \&\ more.*Two.*Version\ 1\ +2\ of\ 2 ]]
+  run pdfinfo doc.pdf
+  [[ "${output}" =~ Title:\ +Title ]]
+}
+
+@test "a DOCX gets the header and footer as parts, with page fields" {
+  printf '<!-- header: A & B -->\n<!-- footer: Version 1 | | {page}/{pages} -->\n\n# Title\n' > doc.md
+  run --separate-stderr "${MDRENDER}" --format docx --output doc.docx doc.md
+  [[ "${status}" -eq 0 ]]
+  [[ "${stderr}" != *"header-footer.lua"* ]]
+  run zip_member doc.docx word/mdrender-header.xml
+  [[ "${output}" == *'<w:t xml:space="preserve">A &amp; B</w:t>'* ]]
+  run zip_member doc.docx word/mdrender-footer.xml
+  [[ "${output}" == *'<w:t xml:space="preserve">Version 1</w:t>'* ]]
+  [[ "${output}" == *'<w:instrText xml:space="preserve"> PAGE </w:instrText>'* ]]
+  [[ "${output}" == *'<w:instrText xml:space="preserve"> NUMPAGES </w:instrText>'* ]]
+  run zip_member doc.docx word/document.xml
+  [[ "${output}" == *'<w:headerReference w:type="default" r:id="rIdMdrenderHeader"/>'* ]]
+  [[ "${output}" == *'<w:footerReference w:type="default" r:id="rIdMdrenderFooter"/>'* ]]
+  run zip_member doc.docx word/_rels/document.xml.rels
+  [[ "${output}" == *'Id="rIdMdrenderFooter" Target="mdrender-footer.xml"'* ]]
+  run zip_member doc.docx '[Content_Types].xml'
+  [[ "${output}" == *'PartName="/word/mdrender-footer.xml"'* ]]
+}
+
+@test "an ODT gets the footer on its master page, and a header alone keeps the page number" {
+  printf '<!-- footer: Version 1 | | {page}/{pages} -->\n\n# Title\n' > doc.md
+  run --separate-stderr "${MDRENDER}" --format odt --output doc.odt doc.md
+  [[ "${status}" -eq 0 ]]
+  run zip_member doc.odt styles.xml
+  [[ "${output}" == *'Version 1<text:tab/><text:tab/><text:page-number text:select-page="current">1</text:page-number>/<text:page-count>1</text:page-count></text:p></style:footer>'* ]]
+  printf '<!-- header: Draft -->\n\n# Title\n' > doc.md
+  run --separate-stderr "${MDRENDER}" --format odt --output doc.odt doc.md
+  [[ "${status}" -eq 0 ]]
+  run zip_member doc.odt styles.xml
+  [[ "${output}" == *'<style:header><text:p text:style-name="MdrenderHeaderFooter'*'">Draft<text:tab/><text:tab/></text:p></style:header>'* ]]
+  [[ "${output}" == *'<style:header-style><style:header-footer-properties fo:min-height="0.4in"'* ]]
+  [[ "${output}" =~ \<style:footer\>.*\<text:page-number ]]
+}
+
+@test "a PDF with LibreOffice has the footer on every page" {
+  command -v soffice >/dev/null || skip "LibreOffice is not installed"
+  command -v pdftotext >/dev/null || skip "pdftotext is not installed"
+  printf '<!-- footer: Version 1 | | {page}/{pages} -->\n\n# Title\n\nOne\n\n<!-- newpage -->\n\nTwo\n' > doc.md
+  run --separate-stderr "${MDRENDER}" --format pdf --pdf-engine libreoffice --output doc.pdf doc.md
+  [[ "${status}" -eq 0 ]]
+  run pdftotext -layout doc.pdf -
+  [[ "${output}" =~ Version\ 1\ +1/2 ]]
+  [[ "${output}" =~ Version\ 1\ +2/2 ]]
 }
 
 @test "HTML code blocks get a background and a border, and inline code a background" {
