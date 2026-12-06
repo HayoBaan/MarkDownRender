@@ -60,8 +60,9 @@ MarkDownRender/
 
 - [pandoc](https://pandoc.org) 3 or later, with Lua support (`brew install pandoc`).
 - For diagrams, the tool for each type you use:
-  - [Mermaid CLI](https://github.com/mermaid-js/mermaid-cli) (`mmdc`): `npm install -g
-    @mermaid-js/mermaid-cli`.
+  - [Mermaid CLI](https://github.com/mermaid-js/mermaid-cli) (`mmdc`): `brew install mermaid-cli`,
+    or `npm install -g @mermaid-js/mermaid-cli`. It also needs a headless browser, see
+    [Mermaid's browser](#mermaids-browser).
   - [Graphviz](https://graphviz.org) (`dot`): `brew install graphviz`.
   - [draw.io desktop](https://www.drawio.com) (`drawio`): `brew install --cask drawio`.
 - `python3`, for the DOCX/ODT page setup.
@@ -619,6 +620,37 @@ When rendering fails, the filter prints a warning. A code block then stays as is
 replaced by its description, as pandoc does for a missing image.
 
 Other images, such as PNG, JPEG, GIF, and SVG, need no filter. Pandoc handles them itself.
+
+#### Mermaid's browser
+
+`mmdc` draws a diagram in a headless browser, through Puppeteer. It needs the version of
+`chrome-headless-shell` that its own Puppeteer expects, in Puppeteer's cache, `~/.cache/puppeteer`.
+Installing Mermaid CLI with npm normally downloads it. Homebrew's `mermaid-cli` doesn't. Without it,
+every Mermaid diagram stays a code block, and `mmdc` reports the version it misses:
+
+```
+Error: Could not find chrome-headless-shell (ver. 156.0.8078.47).
+```
+
+Install it with the Puppeteer that comes with `mmdc`, which picks the right version:
+
+```sh
+"$(brew --prefix mermaid-cli)/libexec/lib/node_modules/@mermaid-js/mermaid-cli/node_modules/.bin/puppeteer" \
+    browsers install chrome-headless-shell
+```
+
+The path has no version in it, so the same command works after `brew upgrade mermaid-cli`. An
+upgrade can expect a newer browser, which the error then names. Two other commands look similar, but
+don't do the same:
+
+- `npx puppeteer browsers install chrome-headless-shell` takes the newest Puppeteer from npm. That
+  one expects a different browser version than `mmdc` does.
+- `npx @puppeteer/browsers install chrome-headless-shell@VERSION` installs into the current
+  directory, unless you add `--path ~/.cache/puppeteer`.
+
+An older browser version stays in the cache, at about 200 MB, until you remove its directory below
+`~/.cache/puppeteer/chrome-headless-shell`. Avoid `puppeteer browsers clear`: it removes all
+versions, also the one in use.
 
 ### Links
 
