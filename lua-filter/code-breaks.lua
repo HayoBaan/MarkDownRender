@@ -10,7 +10,10 @@ It does so in the way of the output format:
     end up in the PDF bookmarks. LaTeX lets long inline code run off the page, also in paragraphs.
     In normal text, LaTeX gets a break opportunity after a `/` too, so e.g. `client/server` can
     break. Typst already breaks there, and WeasyPrint widens the table column instead.
-  - HTML, e.g. for WeasyPrint: `<wbr>`, only in tables.
+  - HTML, e.g. for WeasyPrint: `<wbr>`, only in tables. Each part but the last gets the class
+    `break-after`. The mdrender style uses it to give the parts no padding on the sides where they
+    meet, so the code reads as one. A `<wbr>` inside a single `<code>` would avoid the split, but
+    WeasyPrint doesn't break there.
   - Typst: a zero-width space between the parts, only in tables. Typst leaves it out of the PDF's
     text, so copied text has no trace of it. Outside tables, Typst moves long code to a new line,
     which is enough there.
@@ -36,9 +39,12 @@ local function break_inline()
   return nil
 end
 
+--- Class of each part of split HTML inline code but the last, for the style to join the parts.
+local BREAK_AFTER_CLASS = "break-after"
+
 --- Returns inline code split after each separator, with a break opportunity between the parts, or
 --- nil when there is nothing to split. A separator at the very end gets no break, since nothing
---- follows it.
+--- follows it. For HTML, each part but the last gets the class BREAK_AFTER_CLASS.
 local function split_code(code, mark)
   local parts = {}
   for part in code.text:gmatch("[^" .. SEPARATORS .. "]*[" .. SEPARATORS .. "]?") do
@@ -57,7 +63,11 @@ local function split_code(code, mark)
     if i > 1 then
       inlines:insert(mark:clone())
     end
-    inlines:insert(pandoc.Code(part, i == 1 and code.attr or rest_attr))
+    local attr = (i == 1 and code.attr or rest_attr):clone()
+    if i < #parts and FORMAT:match("html") then
+      attr.classes:insert(BREAK_AFTER_CLASS)
+    end
+    inlines:insert(pandoc.Code(part, attr))
   end
   return inlines
 end

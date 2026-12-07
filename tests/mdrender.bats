@@ -30,6 +30,7 @@
 #     - a line under an ODT table's header row;
 #   - code: a background and a border for code blocks, and a background for inline code:
 #     - in HTML, and in a PDF with Typst;
+#     - in HTML, without padding where the parts of inline code split in a table meet;
 #     - in a PDF with LaTeX, code blocks only, also with only a plain block;
 #     - in DOCX and ODT, but not with an own reference document;
 #   - --style pandoc, which leaves the mdrender style out and keeps the fixes, and an unknown style;
@@ -448,6 +449,14 @@ sys.exit(0 if ok else 1)'
   # pre.sourceCode wins over pandoc's transparent .sourceCode, for a highlighted block
   [[ "${output}" == *'pre, pre.sourceCode {'* ]]
   [[ "${output}" == *':not(pre) > code {'* ]]
+}
+
+@test "HTML inline code split in a table has no padding where its parts meet" {
+  render $'| Name |\n| ---- |\n| `foo-bar` |\n'
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == *'<code class="break-after">foo-</code><wbr><code>bar</code>'* ]]
+  [[ "${output}" == *':not(pre) > code.break-after {'* ]]
+  [[ "${output}" == *'wbr + code {'* ]]
 }
 
 @test "a PDF with Typst has its code styled, for highlighted and plain blocks, and inline code" {

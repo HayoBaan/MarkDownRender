@@ -791,6 +791,16 @@ works everywhere. With LaTeX, normal text also gets a break opportunity after a 
 With LaTeX, `mdrender` also uses `\sloppy`. LaTeX then accepts a loosely spaced line rather than one
 that runs past the margin. HTML output gets the same `<wbr>` in tables as WeasyPrint.
 
+The filter splits the code into parts, with the break opportunity between them. The mdrender style
+makes the parts read as one piece of code, without gaps:
+
+- In HTML, each part but the last gets the class `break-after`. Where the parts meet, they have no
+  padding and no round edges. A `<wbr>` inside a single `<code>` would need no split, but WeasyPrint
+  doesn't break there.
+- In Typst, inline code gets its background as a highlight. Unlike a box, a highlight takes no room
+  of its own, and it can break across lines. So inline code sits a little closer to the text around
+  it than in HTML.
+
 ### Table column widths
 
 `table-widths.lua` fits the columns of a table to their content, for DOCX, ODT, and LaTeX. Typst and

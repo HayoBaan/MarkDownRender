@@ -86,7 +86,7 @@
 set -euo pipefail
 
 readonly PROGRAM="$(basename "$0")"
-readonly VERSION="0.009"
+readonly VERSION="0.010"
 
 # The colors of code in every format: the background of code blocks and inline code, and the border
 # of code blocks. The dark ones are for a dark HTML page.
@@ -751,7 +751,9 @@ dark_highlight_css() {
 
 # Prints the CSS rules for code, with the background and border colors given as CSS values. Code
 # blocks get the background, a thin border, and rounded corners. Inline code only gets the
-# background. A code block is a pre, inside a div.sourceCode when it is highlighted. Pandoc makes
+# background. Inline code that code-breaks.lua split at a <wbr> has no padding or rounding where its
+# parts meet, so it reads as one. WeasyPrint has no :has(), so the class break-after marks the parts
+# before a <wbr>. A code block is a pre, inside a div.sourceCode when it is highlighted. Pandoc makes
 # .sourceCode transparent, so pre.sourceCode is named too, to win over that. The highlighting style
 # gives div.sourceCode its own colors, which would show behind the rounded corners, so it gets the
 # page's. With --style pandoc, it prints nothing.
@@ -773,6 +775,16 @@ pre, pre.sourceCode {
   padding: 0.1em 0.3em;
   border-radius: 0.25em;
   background-color: ${background};
+}
+:not(pre) > code.break-after {
+  padding-right: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+wbr + code {
+  padding-left: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
 }
 CSS
 }
@@ -844,7 +856,9 @@ TYPST
 #   - The header row of a table is bold, as in the other output formats.
 #   - A code block gets the light grey background of the light HTML theme, a thin border, and
 #     rounded corners, over the full width.
-#   - Inline code only gets the same background. The outset keeps the line spacing as it is.
+#   - Inline code only gets the same background, as a highlight. Unlike a box, it takes no room, so
+#     the line spacing stays as it is. Inline code that code-breaks.lua split into parts then reads
+#     as one, without gaps. A highlight can also break across lines, at a space in the code.
 typst_style_rules() {
   local file="${tmp_dir}/style.typ"
   cat > "${file}" <<TYPST
@@ -856,9 +870,8 @@ typst_style_rules() {
   fill: rgb("${CODE_BACKGROUND}"),
   stroke: 0.5pt + rgb("${CODE_BORDER}"),
 )
-#show raw.where(block: false): box.with(
-  inset: (x: 0.2em),
-  outset: (y: 0.25em),
+#show raw.where(block: false): highlight.with(
+  extent: 0.2em,
   radius: 0.2em,
   fill: rgb("${CODE_BACKGROUND}"),
 )
